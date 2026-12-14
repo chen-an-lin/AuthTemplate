@@ -7,7 +7,7 @@
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f24; --muted:#6b7280; --line:#d8dce2; --accent:#2f5bea; }
   @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --card:#1d2026; --text:#e8eaee; --muted:#9aa1ad; --line:#333943; --accent:#6f8dff; } }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; } [hidden] { display:none !important; }
   body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,-apple-system,"Noto Sans TC",sans-serif; }
   main { width:min(380px,92vw); background:var(--card); border:1px solid var(--line); border-radius:12px; padding:28px; }
   h1 { font-size:1.25rem; margin:0 0 20px; }
@@ -21,6 +21,12 @@
   .err { color:#d33; min-height:1.4em; margin:10px 0 0; font-size:.9rem; }
   .hint { color:var(--muted); font-size:.9rem; } img { width:200px; height:200px; display:block; margin:12px auto; }
   code { word-break:break-all; font-size:.85rem; }
+  img.avatar { width:72px; height:72px; border-radius:50%; object-fit:cover; margin:0 0 12px; }
+  table { width:100%; border-collapse:collapse; font-size:.9rem; }
+  th, td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); vertical-align:top; word-break:break-all; }
+  th { color:var(--muted); font-weight:normal; white-space:nowrap; width:1%; padding-right:12px; }
+  details { margin-top:12px; font-size:.9rem; } summary { cursor:pointer; color:var(--muted); }
+  pre { overflow:auto; max-height:240px; font-size:.8rem; background:var(--bg); padding:8px; border-radius:6px; }
 </style>
 </head>
 <body>
@@ -49,7 +55,9 @@
 
   <section id="home" class="view">
     <h1>登入成功</h1>
-    <p id="who"></p>
+    <img id="avatar" class="avatar" alt="" hidden>
+    <table id="info"></table>
+    <details id="rawBox" hidden><summary>第三方回傳的原始資料</summary><pre id="raw"></pre></details>
     <button onclick="logout()">登出</button>
   </section>
   <p class="err" id="err" role="alert"></p>
@@ -73,13 +81,35 @@ function loadTurnstile(siteKey) {
 }
 async function init() {
   const me = await (await fetch('/api/me')).json();
-  if (me) { $('who').textContent = `${me.name || me.email || '使用者'}（${me.provider}）`; return show('home'); }
+  if (me) { renderMe(me); return show('home'); }
   const providers = await (await fetch('/api/providers')).json();
   $('socials').innerHTML = providers.map(p => `<a class="social" href="/auth/${p}">${labels[p]}</a>`).join('');
   if (new URLSearchParams(location.search).get('error')) err('第三方登入失敗，請再試一次');
   show('login');
   const cfg = await (await fetch('/api/config')).json();
   if (cfg.turnstileSiteKey) loadTurnstile(cfg.turnstileSiteKey);
+}
+const providerNames = { email: '信箱', google: 'Google', facebook: 'Facebook', line: 'LINE' };
+function renderMe(me) {
+  if (me.avatar) { $('avatar').src = me.avatar; $('avatar').hidden = false; }
+  const p = me.profile || {}, t = p.id_token || {};
+  const rows = [
+    ['登入方式', providerNames[me.provider] || me.provider],
+    ['平台使用者 ID', me.providerId],
+    ['名稱', me.name],
+    ['名', p.given_name], ['姓', p.family_name],
+    ['信箱', me.email],
+    ['信箱已驗證', p.email_verified ?? t.email_verified],
+    ['語系', p.locale],
+    ['狀態消息', p.statusMessage], // LINE
+  ].filter(([, v]) => v !== undefined && v !== null && v !== '');
+  const table = $('info'); table.replaceChildren(); // 用 textContent 填值，避免第三方資料夾帶 HTML
+  for (const [k, v] of rows) {
+    const tr = table.insertRow(), th = document.createElement('th');
+    th.textContent = k; tr.appendChild(th);
+    tr.insertCell().textContent = typeof v === 'boolean' ? (v ? '是' : '否') : String(v);
+  }
+  if (me.profile) { $('raw').textContent = JSON.stringify(me.profile, null, 2); $('rawBox').hidden = false; }
 }
 async function emailAuth(kind) {
   err();

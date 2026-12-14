@@ -27,27 +27,39 @@ db.exec(`CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT,
   totp_secret TEXT, totp_enabled INTEGER DEFAULT 0,
   UNIQUE (provider, provider_id))`);
+// 舊資料庫補上新欄位：頭像、第三方回傳的原始資料（JSON）
+const cols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
+for (const c of ['avatar', 'profile_json']) if (!cols.includes(c)) db.exec(`ALTER TABLE users ADD COLUMN ${c} TEXT`);
 const getUser = (id) => (id ? db.prepare('SELECT * FROM users WHERE id=?').get(id) : null);
 
 /* ---------- 社群登入（Google / Facebook / LINE）---------- */
+// id_token 是我們直接向平台 token 端點（HTTPS）換來的，只解出內容、不另外驗簽
+const decodeJwt = (t) => { try { return JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString()); } catch { return null; } };
+
 const enabled = [];
 function social(name, Strategy, options) {
   passport.use(name, new Strategy({ ...options, callbackURL: `${BASE_URL}/auth/${name}/callback`, state: true },
-    (_at, _rt, profile, done) => {
+    (_at, _rt, params, profile, done) => {
+      const idToken = params.id_token ? decodeJwt(params.id_token) : null; // LINE 的信箱只放在 id_token 裡
+      const email = profile.emails?.[0]?.value || idToken?.email || null;
+      const avatar = profile.photos?.[0]?.value || profile._json?.pictureUrl || idToken?.picture || null;
+      const raw = JSON.stringify({ ...profile._json, ...(idToken && { id_token: idToken }) });
       let u = db.prepare('SELECT * FROM users WHERE provider=? AND provider_id=?').get(name, profile.id);
-      if (!u) {
-        const r = db.prepare('INSERT INTO users (provider, provider_id, email, name) VALUES (?,?,?,?)')
-          .run(name, profile.id, profile.emails?.[0]?.value || null, profile.displayName || null);
-        u = getUser(r.lastInsertRowid);
+      if (u) { // 每次登入都更新成平台最新的資料
+        db.prepare('UPDATE users SET email=?, name=?, avatar=?, profile_json=? WHERE id=?')
+          .run(email, profile.displayName || null, avatar, raw, u.id);
+      } else {
+        u = { id: db.prepare('INSERT INTO users (provider, provider_id, email, name, avatar, profile_json) VALUES (?,?,?,?,?,?)')
+          .run(name, profile.id, email, profile.displayName || null, avatar, raw).lastInsertRowid };
       }
-      done(null, u);
+      done(null, getUser(u.id));
     }));
   enabled.push(name);
 }
 if (GOOGLE_CLIENT_ID) social('google', require('passport-google-oauth20').Strategy,
   { clientID: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET, scope: ['profile', 'email'] });
 if (FACEBOOK_APP_ID) social('facebook', require('passport-facebook').Strategy,
-  { clientID: FACEBOOK_APP_ID, clientSecret: FACEBOOK_APP_SECRET, profileFields: ['id', 'displayName', 'emails'], scope: ['email'] });
+  { clientID: FACEBOOK_APP_ID, clientSecret: FACEBOOK_APP_SECRET, profileFields: ['id', 'displayName', 'emails', 'picture.type(large)'], scope: ['email'] });
 if (LINE_CHANNEL_ID) social('line', require('passport-line-auth').Strategy,
   { channelID: LINE_CHANNEL_ID, channelSecret: LINE_CHANNEL_SECRET, scope: ['profile', 'openid', 'email'] });
 
@@ -130,7 +142,11 @@ app.get('/api/config', (_req, res) => res.json({ turnstileSiteKey: TURNSTILE_SEC
 app.get('/api/providers', (_req, res) => res.json(enabled));
 app.get('/api/me', (req, res) => {
   const u = getUser(req.session.userId);
-  res.json(u ? { id: u.id, provider: u.provider, email: u.email, name: u.name } : null);
+  res.json(u ? {
+    id: u.id, provider: u.provider, providerId: u.provider === 'email' ? null : u.provider_id,
+    email: u.email, name: u.name, avatar: u.avatar,
+    profile: u.profile_json ? JSON.parse(u.profile_json) : null, // 第三方回傳的原始資料（不含 token）
+  } : null);
 });
 app.post('/auth/logout', (req, res) => req.session.destroy(() => res.json({ ok: true })));
 
