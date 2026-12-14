@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登入</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f24; --muted:#6b7280; --line:#d8dce2; --accent:#2f5bea; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --card:#1d2026; --text:#e8eaee; --muted:#9aa1ad; --line:#333943; --accent:#6f8dff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,-apple-system,"Noto Sans TC",sans-serif; }
+  main { width:min(380px,92vw); background:var(--card); border:1px solid var(--line); border-radius:12px; padding:28px; }
+  h1 { font-size:1.25rem; margin:0 0 20px; }
+  .view { display:none; } .view.on { display:block; }
+  button, input { width:100%; font:inherit; padding:10px 12px; border-radius:8px; border:1px solid var(--line); margin-top:8px; background:var(--card); color:var(--text); }
+  button { cursor:pointer; } button:focus-visible, input:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  a.social { display:block; text-align:center; text-decoration:none; color:var(--text); padding:10px; margin-top:8px; border:1px solid var(--line); border-radius:8px; }
+  .sep { text-align:center; color:var(--muted); margin:18px 0 6px; font-size:.9rem; }
+  .link { background:none; border:0; color:var(--accent); width:auto; padding:0; margin-top:12px; }
+  .err { color:#d33; min-height:1.4em; margin:10px 0 0; font-size:.9rem; }
+  .hint { color:var(--muted); font-size:.9rem; } img { width:200px; height:200px; display:block; margin:12px auto; }
+  code { word-break:break-all; font-size:.85rem; }
+</style>
+</head>
+<body>
+<main>
+  <section id="login" class="view">
+    <h1>登入</h1>
+    <div id="socials"></div>
+    <div class="sep">或使用信箱</div>
+    <input id="email" type="email" placeholder="信箱" autocomplete="email">
+    <input id="pw" type="password" placeholder="密碼（至少 8 個字元）" autocomplete="current-password">
+    <div id="ts" style="margin-top:8px"></div>
+    <button class="primary" onclick="emailAuth('login')">登入</button>
+    <button class="link" onclick="emailAuth('register')">還沒有帳號？註冊</button>
+  </section>
+
+  <section id="twofa" class="view">
+    <h1>二次認證</h1>
+    <div id="setup" style="display:none">
+      <p class="hint">用 Google Authenticator 掃描 QR Code，或手動輸入金鑰：</p>
+      <img id="qr" alt="Google Authenticator QR Code"><code id="secret"></code>
+    </div>
+    <p class="hint" id="verifyHint">請輸入 Google Authenticator 上的 6 位數驗證碼。</p>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="6 位數驗證碼">
+    <button class="primary" onclick="verify()">驗證</button>
+  </section>
+
+  <section id="home" class="view">
+    <h1>登入成功</h1>
+    <p id="who"></p>
+    <button onclick="logout()">登出</button>
+  </section>
+  <p class="err" id="err" role="alert"></p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const show = (v) => document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === v));
+const err = (m = '') => $('err').textContent = m;
+const labels = { google: '使用 Google 登入', facebook: '使用 Facebook 登入', line: '使用 LINE 登入' };
+const post = async (url, body) => {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  const d = await r.json(); if (!r.ok) throw new Error(d.error || '發生錯誤'); return d;
+};
+
+let tsId = null;
+function loadTurnstile(siteKey) {
+  window.onTurnstileReady = () => { tsId = turnstile.render('#ts', { sitekey: siteKey }); };
+  const s = document.createElement('script');
+  s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileReady';
+  s.async = true; document.head.appendChild(s);
+}
+async function init() {
+  const me = await (await fetch('/api/me')).json();
+  if (me) { $('who').textContent = `${me.name || me.email || '使用者'}（${me.provider}）`; return show('home'); }
+  const providers = await (await fetch('/api/providers')).json();
+  $('socials').innerHTML = providers.map(p => `<a class="social" href="/auth/${p}">${labels[p]}</a>`).join('');
+  if (new URLSearchParams(location.search).get('error')) err('第三方登入失敗，請再試一次');
+  show('login');
+  const cfg = await (await fetch('/api/config')).json();
+  if (cfg.turnstileSiteKey) loadTurnstile(cfg.turnstileSiteKey);
+}
+async function emailAuth(kind) {
+  err();
+  try {
+    const captcha = tsId !== null ? turnstile.getResponse(tsId) : undefined;
+    const d = await post('/auth/' + kind, { email: $('email').value, password: $('pw').value, captcha });
+    $('setup').style.display = d.step === 'setup' ? 'block' : 'none';
+    if (d.step === 'setup') { $('qr').src = d.qr; $('secret').textContent = d.secret; $('verifyHint').textContent = '綁定後，輸入 App 顯示的 6 位數驗證碼完成登入。'; }
+    show('twofa');
+  } catch (e) { err(e.message); }
+  if (tsId !== null) turnstile.reset(tsId); // token 只能用一次
+}
+async function verify() {
+  err();
+  try { await post('/auth/2fa', { code: $('code').value }); location.href = '/'; } catch (e) { err(e.message); }
+}
+async function logout() { await post('/auth/logout'); location.href = '/'; }
+init();
+</script>
+</body>
+</html>
